@@ -1,4 +1,4 @@
-const CACHE = 'dhaka-runner-v7';
+const CACHE = 'dhaka-runner-v8';
 const ASSETS = [
   './', './index.html', './manifest.json', './icon.svg',
   './sfx/crash_rickshaw_1.mp3', './sfx/crash_rickshaw_2.mp3',
