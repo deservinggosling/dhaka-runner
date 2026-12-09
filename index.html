@@ -339,7 +339,10 @@
       <div class="hud-group">
         <span class="pill pill-score" id="hud-score">0m</span>
         <span class="pill pill-coins" id="hud-coins">৳ 0</span>
-        <span class="pill pill-shield hidden" id="hud-shield">🛡️ SHIELD</span>
+        <span class="pill pill-best" id="hud-mult">x1</span>
+        <span class="pill pill-shield hidden" id="hud-shield">🛡️</span>
+        <span class="pill pill-shield hidden" id="hud-magnet">🧲</span>
+        <span class="pill pill-shield hidden" id="hud-board">🛹</span>
       </div>
       <div class="hud-group">
         <span class="pill pill-best" id="hud-best">🏆 0</span>
@@ -356,6 +359,7 @@
     <!-- Mobile Touch Controls -->
     <div id="touch-controls" class="touch-controls hidden">
       <button id="btn-slide" class="ctrl-btn" type="button"><span>⬇️</span>SLIDE</button>
+      <button id="btn-board" class="ctrl-btn" type="button" style="flex:0.75;"><span>🛹</span><small id="board-count">2</small></button>
       <button id="btn-jump" class="ctrl-btn" type="button"><span>⬆️</span>JUMP</button>
     </div>
 
@@ -368,8 +372,9 @@
         <div class="stats-row">
           <div class="stat-box"><b id="menu-best">0</b><small>BEST SCORE</small></div>
           <div class="stat-box"><b id="menu-coins">0</b><small>TOTAL ৳</small></div>
-          <div class="stat-box"><b id="menu-runs">0</b><small>RUNS</small></div>
+          <div class="stat-box"><b id="menu-runs">0</b><small>MULTIPLIER</small></div>
         </div>
+        <div id="menu-mission" class="tips" style="background:rgba(30,41,59,0.72);padding:8px 10px;border-radius:12px;border:1px solid var(--border);color:#e2e8f0;font-weight:700;">🎯 Mission: Collect 25 ৳</div>
         <button id="btn-start" class="play-btn" type="button">▶ START RUN</button>
         <button id="btn-open-shop" class="sec-btn" type="button">🛍️ OUTFITS &amp; SHOP (<span id="shop-coins-badge">৳ 0</span>)</button>
         <div class="tips">Swipe Up / Jump (Double Jump!) • Swipe Down / Slide • PC: ↑ ↓ Space • P: Pause</div>
@@ -435,6 +440,13 @@
         royal: { name: 'Royal Gold', cost: 120, jersey: '#b45309', accent: '#fef08a', lungi: '#0f766e', cap: '#78350f' }
       };
 
+      const MISSIONS = [
+        { id: 'coins', label: 'Collect 25 ৳', target: 25 },
+        { id: 'jumps', label: 'Jump 12 times', target: 12 },
+        { id: 'dist', label: 'Run 400m in 1 run', target: 400 },
+        { id: 'smash', label: 'Smash 3 obstacles', target: 3 }
+      ];
+
       const SAVE_KEY = 'dhaka_runner_2d_v1';
       function loadSave() {
         try {
@@ -446,10 +458,14 @@
             soundOn: d.soundOn !== false,
             unlockedSkins: Array.isArray(d.unlockedSkins) ? d.unlockedSkins : ['classic'],
             activeSkin: SKINS[d.activeSkin] ? d.activeSkin : 'classic',
-            headStartShield: !!d.headStartShield
+            headStartShield: !!d.headStartShield,
+            hoverboards: typeof d.hoverboards === 'number' ? d.hoverboards : 2,
+            permMult: typeof d.permMult === 'number' ? Math.max(1, d.permMult) : 1,
+            missionIdx: typeof d.missionIdx === 'number' ? d.missionIdx : 0,
+            missionProg: typeof d.missionProg === 'number' ? d.missionProg : 0
           };
         } catch (_) {
-          return { best: 0, totalCoins: 0, runs: 0, soundOn: true, unlockedSkins: ['classic'], activeSkin: 'classic', headStartShield: false };
+          return { best: 0, totalCoins: 0, runs: 0, soundOn: true, unlockedSkins: ['classic'], activeSkin: 'classic', headStartShield: false, hoverboards: 2, permMult: 1, missionIdx: 0, missionProg: 0 };
         }
       }
       function writeSave(d) {
@@ -625,6 +641,10 @@
       let boostTimer = 0;
       const BOOST_MAX = 6.0;
       let shieldActive = false;
+      let magnetTimer = 0;
+      let multTimer = 0;
+      let boardTimer = 0;
+      let chaserDist = 0.25; // 0 = right on heels, 1 = far behind
       let invulnTimer = 0;
       let jumpBufferTimer = 0;
       let shakeTimer = 0;
@@ -687,12 +707,33 @@
       function syncMenuStats() {
         $('menu-best').textContent = save.best;
         $('menu-coins').textContent = save.totalCoins;
-        $('menu-runs').textContent = save.runs;
+        $('menu-runs').textContent = `x${save.permMult}`;
         $('hud-best').textContent = `🏆 ${save.best}`;
+        if ($('hud-mult')) $('hud-mult').textContent = `x${save.permMult * (multTimer > 0 ? 2 : 1)}`;
+        if ($('board-count')) $('board-count').textContent = save.hoverboards;
         if ($('shop-coins-badge')) $('shop-coins-badge').textContent = `৳ ${save.totalCoins}`;
         if ($('shop-balance')) $('shop-balance').textContent = `৳ ${save.totalCoins}`;
+        const mis = MISSIONS[save.missionIdx % MISSIONS.length];
+        if ($('menu-mission')) {
+          $('menu-mission').textContent = `🎯 Mission: ${mis.label} (${Math.min(save.missionProg, mis.target)}/${mis.target}) • x${save.permMult}`;
+        }
       }
       syncMenuStats();
+
+      function advanceMission(id, amount, isAbsolute = false) {
+        const mis = MISSIONS[save.missionIdx % MISSIONS.length];
+        if (mis.id !== id) return;
+        save.missionProg = isAbsolute ? Math.max(save.missionProg, amount) : (save.missionProg + amount);
+        if (save.missionProg >= mis.target) {
+          save.missionIdx = (save.missionIdx + 1) % MISSIONS.length;
+          save.missionProg = 0;
+          save.permMult += 1;
+          sfx('boost');
+          addPopup(player.x + 20, player.y - 104, `🎯 MISSION CLEAR! x${save.permMult}`, '#fbbf24');
+        }
+        writeSave(save);
+        if ($('hud-mult')) $('hud-mult').textContent = `x${save.permMult * (multTimer > 0 ? 2 : 1)}`;
+      }
 
       function renderShop() {
         const grid = $('shop-grid');
@@ -710,10 +751,15 @@
           `;
         });
         items.push(`
-          <button type="button" class="shop-item ${save.headStartShield ? 'active' : ''}" data-gear="shield" style="grid-column:span 2;">
-            <b>🛡️ Head-Start Helmet Shield</b>
-            <small>Start your next run with 1 crash protection</small>
-            <span class="shop-tag">${save.headStartShield ? '✓ READY FOR NEXT RUN' : '৳ 30'}</span>
+          <button type="button" class="shop-item" data-gear="board">
+            <b>🛹 Rickshaw Hoverboard</b>
+            <small>Owned: ${save.hoverboards} (Saves 1 crash!)</small>
+            <span class="shop-tag">৳ 25</span>
+          </button>
+          <button type="button" class="shop-item ${save.headStartShield ? 'active' : ''}" data-gear="shield">
+            <b>🛡️ Head-Start Shield</b>
+            <small>Start next run with Shield</small>
+            <span class="shop-tag">${save.headStartShield ? '✓ READY' : '৳ 30'}</span>
           </button>
         `);
         grid.innerHTML = items.join('');
@@ -737,6 +783,18 @@
             syncMenuStats();
             renderShop();
           });
+        });
+        grid.querySelector('[data-gear="board"]')?.addEventListener('click', () => {
+          if (save.totalCoins >= 25) {
+            save.totalCoins -= 25;
+            save.hoverboards += 1;
+            writeSave(save);
+            sfx('boost');
+            syncMenuStats();
+            renderShop();
+          } else {
+            sfx('crash');
+          }
         });
         grid.querySelector('[data-gear="shield"]')?.addEventListener('click', () => {
           if (save.headStartShield) return;
@@ -781,6 +839,10 @@
         runCoins = 0;
         coinCombo = 0;
         boostTimer = 0;
+        magnetTimer = 0;
+        multTimer = 0;
+        boardTimer = 0;
+        chaserDist = 0.22; // Police Inspector starts close behind!
         shieldActive = !!save.headStartShield;
         if (save.headStartShield) {
           save.headStartShield = false;
@@ -817,7 +879,23 @@
         $('touch-controls').classList.remove('hidden');
         $('boost-wrap').classList.add('hidden');
         $('hud-shield').classList.toggle('hidden', !shieldActive);
+        $('hud-magnet').classList.add('hidden');
+        $('hud-board').classList.add('hidden');
+        $('hud-mult').textContent = `x${save.permMult}`;
+        $('board-count').textContent = save.hoverboards;
         sfx('boost');
+      }
+
+      function activateBoard() {
+        if (mode !== 'PLAY' || boardTimer > 0 || save.hoverboards <= 0) return;
+        save.hoverboards -= 1;
+        writeSave(save);
+        boardTimer = 10.0;
+        $('hud-board').classList.remove('hidden');
+        $('board-count').textContent = save.hoverboards;
+        sfx('boost');
+        spawnParticles(player.x, player.y - 10, '#f472b6', 14, 150);
+        addPopup(player.x, player.y - 82, '🛹 HOVERBOARD!', '#f472b6');
       }
 
       function pauseGame() {
@@ -857,6 +935,7 @@
           jumpBufferTimer = 0;
           player.vy = isDouble ? -640 : -720;
           player.jumps += 1;
+          advanceMission('jumps', 1);
           player.squashX = 0.78;
           player.squashY = 1.26;
           if (isDouble) {
@@ -911,6 +990,7 @@
 
       $('btn-jump').addEventListener('pointerdown', (e) => { e.stopPropagation(); doJump(); });
       $('btn-slide').addEventListener('pointerdown', (e) => { e.stopPropagation(); doSlide(); });
+      $('btn-board').addEventListener('pointerdown', (e) => { e.stopPropagation(); activateBoard(); });
       $('btn-start').addEventListener('click', startGame);
       $('btn-retry').addEventListener('click', startGame);
       $('btn-pause').addEventListener('click', pauseGame);
@@ -958,6 +1038,9 @@
         } else if (e.key === 'ArrowDown' || e.key.toLowerCase() === 's') {
           e.preventDefault();
           doSlide();
+        } else if (e.key.toLowerCase() === 'b' || e.key === 'Shift') {
+          e.preventDefault();
+          activateBoard();
         }
       });
 
@@ -984,12 +1067,20 @@
         const startX = W + 60;
         const nearObs = obstacles.some((o) => Math.abs((o.x + o.w * 0.5) - (startX + 70)) < 130);
         const pattern = Math.random();
-        if (pattern < 0.10 && boostTimer <= 0) {
+        if (pattern < 0.09 && boostTimer <= 0) {
           coins.push({ kind: 'cha', x: startX, y: groundY - 94, r: 17, bob: 0 });
           return;
         }
-        if (pattern < 0.17 && !shieldActive) {
+        if (pattern < 0.15 && !shieldActive) {
           coins.push({ kind: 'shield', x: startX, y: groundY - 94, r: 16, bob: 0 });
+          return;
+        }
+        if (pattern < 0.21 && magnetTimer <= 0) {
+          coins.push({ kind: 'magnet', x: startX, y: groundY - 94, r: 16, bob: 0 });
+          return;
+        }
+        if (pattern < 0.26 && multTimer <= 0) {
+          coins.push({ kind: 'mult2x', x: startX, y: groundY - 94, r: 16, bob: 0 });
           return;
         }
         if (pattern < 0.60 || nearObs) {
@@ -1098,10 +1189,27 @@
         if (invulnTimer > 0) invulnTimer = Math.max(0, invulnTimer - dt);
         if (jumpBufferTimer > 0) jumpBufferTimer = Math.max(0, jumpBufferTimer - dt);
 
-        // Ramp speed gently
+        // Ramp speed gently + Subway Surfers multiplier & timers
         speed = Math.min(680, speed + dt * 7.5);
-        distance += activeSpeed * dt * 0.05;
-        score += activeSpeed * dt * 0.05;
+        const totalMult = save.permMult * (multTimer > 0 ? 2 : 1);
+        const distStep = activeSpeed * dt * 0.05;
+        distance += distStep;
+        score += distStep * totalMult;
+        advanceMission('dist', Math.floor(distance), true);
+
+        if (chaserDist < 1) chaserDist = Math.min(1, chaserDist + dt * 0.065);
+        if (magnetTimer > 0) {
+          magnetTimer = Math.max(0, magnetTimer - dt);
+          $('hud-magnet').classList.toggle('hidden', magnetTimer <= 0);
+        }
+        if (multTimer > 0) {
+          multTimer = Math.max(0, multTimer - dt);
+          $('hud-mult').textContent = `x${save.permMult * (multTimer > 0 ? 2 : 1)}`;
+        }
+        if (boardTimer > 0) {
+          boardTimer = Math.max(0, boardTimer - dt);
+          $('hud-board').classList.toggle('hidden', boardTimer <= 0);
+        }
 
         if (comboTimer > 0) {
           comboTimer -= dt;
@@ -1173,14 +1281,14 @@
         for (let i = coins.length - 1; i >= 0; i--) {
           const c = coins[i];
           c.bob += dt * 5;
-          if (boostTimer > 0 && c.kind === 'coin') {
-            // Cha Boost magnet!
+          if ((boostTimer > 0 || magnetTimer > 0) && c.kind === 'coin') {
+            // Cha Boost / Magnet pull!
             const dx = player.x - c.x;
             const dy = (player.y - 35) - c.y;
             const dist = Math.hypot(dx, dy);
-            if (dist < 220) {
-              c.x += (dx / Math.max(1, dist)) * 680 * dt;
-              c.y += (dy / Math.max(1, dist)) * 680 * dt;
+            if (dist < (magnetTimer > 0 ? 290 : 220)) {
+              c.x += (dx / Math.max(1, dist)) * 740 * dt;
+              c.y += (dy / Math.max(1, dist)) * 740 * dt;
             }
           }
           c.x -= activeSpeed * dt;
@@ -1200,11 +1308,24 @@
               sfx('boost');
               spawnParticles(c.x, c.y, '#38bdf8', 16, 170);
               addPopup(player.x, player.y - 82, '🛡️ SHIELD!', '#7dd3fc');
+            } else if (c.kind === 'magnet') {
+              magnetTimer = 8.0;
+              $('hud-magnet').classList.remove('hidden');
+              sfx('boost');
+              spawnParticles(c.x, c.y, '#ef4444', 16, 170);
+              addPopup(player.x, player.y - 82, '🧲 MAGNET!', '#fca5a5');
+            } else if (c.kind === 'mult2x') {
+              multTimer = 10.0;
+              $('hud-mult').textContent = `x${save.permMult * 2}`;
+              sfx('boost');
+              spawnParticles(c.x, c.y, '#c084fc', 16, 170);
+              addPopup(player.x, player.y - 82, '⚡ 2X SCORE!', '#e9d5ff');
             } else {
               runCoins += 1;
+              advanceMission('coins', 1);
               coinCombo += 1;
               comboTimer = 1.5;
-              const bonus = 10 + Math.min(20, coinCombo * 2);
+              const bonus = (10 + Math.min(20, coinCombo * 2)) * (multTimer > 0 ? 2 : 1);
               score += bonus;
               sfx('coin', coinCombo);
               spawnParticles(c.x, c.y, '#facc15', 6, 100);
@@ -1245,12 +1366,24 @@
           if (rectsOverlap(pBox, oBox)) {
             if (boostTimer > 0) {
               // Smash obstacle during Cha Boost!
-              score += 35;
+              score += 35 * (multTimer > 0 ? 2 : 1);
+              advanceMission('smash', 1);
               shakeTimer = 0.14;
               sfx('smash');
               playDhakaiyaVoice('smash', false);
               spawnParticles(o.x + o.w / 2, o.y - o.h / 2, '#fb923c', 16, 210);
               addPopup(o.x, o.y - o.h, 'SMASH +35!', '#fb923c');
+              obstacles.splice(i, 1);
+              continue;
+            } else if (boardTimer > 0) {
+              boardTimer = 0;
+              invulnTimer = 1.4;
+              shakeTimer = 0.22;
+              $('hud-board').classList.add('hidden');
+              sfx('smash');
+              const savedLine = playDhakaiyaVoice('shield', true);
+              spawnParticles(player.x, player.y - 20, '#f472b6', 20, 220);
+              addPopup(player.x, player.y - 82, savedLine || '🛹 BOARD SAVED!', '#f472b6');
               obstacles.splice(i, 1);
               continue;
             } else if (shieldActive) {
@@ -1266,7 +1399,19 @@
               continue;
             } else if (invulnTimer > 0) {
               continue;
+            } else if ((o.kind === 'crate' || o.kind === 'barrier') && chaserDist > 0.36) {
+              // Stumble! Police Inspector closes in behind you!
+              chaserDist = 0.08;
+              invulnTimer = 0.9;
+              shakeTimer = 0.18;
+              sfx('bell');
+              const stumbleLine = playDhakaiyaVoice(o.kind, true);
+              spawnParticles(player.x, player.y - 20, '#fbbf24', 14, 180);
+              addPopup(player.x, player.y - 84, stumbleLine || '👮 WATCH OUT!', '#fde047');
+              obstacles.splice(i, 1);
+              continue;
             } else {
+              chaserDist = 0;
               triggerGameOver(o.kind);
               return;
             }
@@ -1799,6 +1944,29 @@
             ctx.closePath();
             ctx.fill();
             ctx.stroke();
+          } else if (c.kind === 'magnet') {
+            ctx.fillStyle = 'rgba(239, 68, 68, 0.28)';
+            ctx.beginPath(); ctx.arc(c.x, cy, 22, 0, Math.PI * 2); ctx.fill();
+            ctx.strokeStyle = '#ef4444';
+            ctx.lineWidth = 5;
+            ctx.beginPath();
+            ctx.arc(c.x, cy - 2, 10, Math.PI, 0);
+            ctx.stroke();
+            ctx.fillStyle = '#e2e8f0';
+            ctx.fillRect(c.x - 12.5, cy - 2, 5, 8);
+            ctx.fillRect(c.x + 7.5, cy - 2, 5, 8);
+          } else if (c.kind === 'mult2x') {
+            ctx.fillStyle = 'rgba(192, 132, 252, 0.30)';
+            ctx.beginPath(); ctx.arc(c.x, cy, 22, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#9333ea';
+            ctx.strokeStyle = '#f3e8ff';
+            ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(c.x, cy, 13, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '900 11px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('2X', c.x, cy + 1);
           } else {
             // 3D-Spinning Metallic Gold Taka Coin
             const spinScale = Math.max(0.22, Math.abs(Math.cos(c.bob * 0.9)));
@@ -1898,6 +2066,18 @@
         }
 
         // BD Cap + Visor Brim (themed by active skin)
+        if (boardTimer > 0) {
+          // Rickshaw-Art Hoverboard glowing under runner!
+          ctx.fillStyle = '#ec4899';
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.roundRect(-24, -7, 48, 8, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#38bdf8';
+          ctx.fillRect(-14, -5, 28, 3);
+        }
         const sk = SKINS[save.activeSkin] || SKINS.classic;
         ctx.fillStyle = sk.cap;
         ctx.beginPath();
@@ -1941,6 +2121,18 @@
           ctx.arc(0, -34, 42, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
+        }
+        if (boardTimer > 0) {
+          // Rickshaw-Art Hoverboard glowing under runner!
+          ctx.fillStyle = '#ec4899';
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.roundRect(-24, -7, 48, 8, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#38bdf8';
+          ctx.fillRect(-14, -5, 28, 3);
         }
         const sk = SKINS[save.activeSkin] || SKINS.classic;
 
@@ -2111,6 +2303,38 @@
         ctx.globalAlpha = 1;
       }
 
+      function drawChaser() {
+        if (mode !== 'PLAY' && mode !== 'OVER') return;
+        const alpha = mode === 'OVER' ? 1 : Math.max(0, 1 - chaserDist * 1.15);
+        if (alpha <= 0.02) return;
+        const cx = player.x - 46 - chaserDist * 78;
+        const cy = groundY;
+        const cyc = player.runCycle + 1.1;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(cx, cy - Math.abs(Math.sin(cyc)) * 2.5);
+        // Legs
+        drawLimb(-2, -22, Math.sin(cyc) * 9, -12, Math.sin(cyc) * 13, -3, '#1e293b', 5.5);
+        drawLimb(2, -22, Math.sin(cyc + Math.PI) * 9, -12, Math.sin(cyc + Math.PI) * 13, -3, '#334155', 5.5);
+        // Police Khaki/Blue Uniform
+        ctx.fillStyle = '#0369a1';
+        ctx.beginPath();
+        ctx.roundRect(-10, -48, 20, 26, 5);
+        ctx.fill();
+        // Whistle & Baton arm
+        drawLimb(4, -44, 14, -46, 22, -52, '#c68642', 4.5);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(19, -58, 4, 14);
+        // Head + Police Cap
+        ctx.fillStyle = '#c68642';
+        ctx.beginPath(); ctx.arc(1, -56, 9, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#0c4a6e';
+        ctx.beginPath(); ctx.arc(0, -59, 10, Math.PI, 0); ctx.fill();
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(4, -60, 10, 2.8);
+        ctx.restore();
+      }
+
       function render() {
         ctx.save();
         if (shakeTimer > 0) {
@@ -2121,6 +2345,7 @@
         drawCityAndRoad();
         drawCoins();
         drawObstacles();
+        drawChaser();
         drawPlayer();
         drawParticlesAndPopups();
         ctx.restore();
